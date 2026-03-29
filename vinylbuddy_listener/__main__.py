@@ -25,6 +25,7 @@ LOGGER = logging.getLogger("vinylbuddy_listener")
 class ListenerConfig:
     server_url: str
     endpoint: str
+    shared_token: str
     capture_device: str
     capture_seconds: int
     interval_seconds: int
@@ -48,6 +49,7 @@ def load_config() -> ListenerConfig:
     return ListenerConfig(
         server_url=os.environ.get("VINYLBUDDY_SERVER_URL", "http://crunchytaco.local:3000"),
         endpoint=os.environ.get("VINYLBUDDY_ENDPOINT", "/api/identify-shazam"),
+        shared_token=os.environ.get("VINYLBUDDY_SHARED_TOKEN", ""),
         capture_device=os.environ.get("VINYLBUDDY_CAPTURE_DEVICE", "default"),
         capture_seconds=int(os.environ.get("VINYLBUDDY_CAPTURE_SECONDS", "10")),
         interval_seconds=int(os.environ.get("VINYLBUDDY_INTERVAL_SECONDS", "20")),
@@ -98,10 +100,15 @@ def record_clip(config: ListenerConfig, output_path: Path) -> None:
 
 
 def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
+    headers = {}
+    if config.shared_token:
+        headers["x-vinylbuddy-token"] = config.shared_token
+
     with clip_path.open("rb") as audio_file:
         response = requests.post(
             config.upload_url,
             files={"audio": (clip_path.name, audio_file, config.audio_type)},
+            headers=headers,
             timeout=config.request_timeout,
         )
 
