@@ -2,7 +2,7 @@
 
 `vinylbuddy-listener` is a headless Raspberry Pi listener for [Vinyl Buddy](https://github.com/potseeslc/vinylbuddy).
 
-It captures short clips from a local ALSA device, uploads them to a Vinyl Buddy server, and lets the server update now-playing data for Home Assistant.
+It captures short clips from a local ALSA device, uploads them to a Vinyl Buddy server, and lets the server update now-playing data for the web kiosk and Home Assistant.
 
 This repo is meant for bare-metal Linux installs on listener devices such as a Raspberry Pi 3. It is intentionally not Docker-first so local USB audio access stays simple.
 
@@ -26,7 +26,8 @@ This repo is meant for bare-metal Linux installs on listener devices such as a R
 2. Create a virtualenv
 3. Copy `.env.example` to `.env`
 4. Update the ALSA device and server URL
-5. Run the listener once
+5. Optional: set `VINYLBUDDY_SHARED_TOKEN` if the server protects write endpoints
+6. Run the listener once
 
 ```bash
 git clone https://github.com/potseeslc/vinylbuddy-listener.git
@@ -45,6 +46,7 @@ The listener reads configuration from environment variables or a local `.env` fi
 Important settings:
 
 - `VINYLBUDDY_SERVER_URL`
+- `VINYLBUDDY_SHARED_TOKEN`
 - `VINYLBUDDY_CAPTURE_DEVICE`
 - `VINYLBUDDY_CAPTURE_SECONDS`
 - `VINYLBUDDY_INTERVAL_SECONDS`
@@ -53,6 +55,8 @@ Important settings:
 - `VINYLBUDDY_MATCH_COOLDOWN_SECONDS`
 - `VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS`
 - `VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS`
+
+If the Vinyl Buddy server is configured with `VINYLBUDDY_SHARED_TOKEN`, set the same value in the listener `.env` so uploads include the required header automatically.
 
 ## Systemd
 
