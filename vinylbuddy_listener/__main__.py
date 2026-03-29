@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import audioop
 import logging
 import os
 import subprocess
 import tempfile
 import time
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,10 @@ class ListenerConfig:
     audio_type: str
     tmp_dir: Path
     request_timeout: int
+    silence_rms_threshold: int
+    match_cooldown_seconds: int
+    no_match_cooldown_seconds: int
+    same_track_cooldown_seconds: int
 
     @property
     def upload_url(self) -> str:
@@ -50,6 +56,10 @@ def load_config() -> ListenerConfig:
         audio_type=os.environ.get("VINYLBUDDY_AUDIO_TYPE", "audio/wav"),
         tmp_dir=Path(os.environ.get("VINYLBUDDY_TMP_DIR", "./tmp")),
         request_timeout=int(os.environ.get("VINYLBUDDY_REQUEST_TIMEOUT", "60")),
+        silence_rms_threshold=int(os.environ.get("VINYLBUDDY_SILENCE_RMS_THRESHOLD", "150")),
+        match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_MATCH_COOLDOWN_SECONDS", "120")),
+        no_match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS", "45")),
+        same_track_cooldown_seconds=int(os.environ.get("VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS", "180")),
     )
 
 
@@ -99,6 +109,56 @@ def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
     return response.json()
 
 
+def measure_rms(clip_path: Path) -> int:
+    with wave.open(str(clip_path), "rb") as wav_file:
+        rms_values: list[int] = []
+        chunk_size = 4096
+        sample_width = wav_file.getsampwidth()
+
+        while True:
+            frames = wav_file.readframes(chunk_size)
+            if not frames:
+                break
+            rms_values.append(audioop.rms(frames, sample_width))
+
+    if not rms_values:
+        return 0
+
+    return sum(rms_values) // len(rms_values)
+
+
+def extract_track_key(result: dict[str, Any]) -> str | None:
+    if not result.get("success"):
+        return None
+
+    recording = result.get("recording") or {}
+    release = result.get("release") or {}
+    title = recording.get("title") or ""
+    artist = recording.get("artist") or release.get("artist") or ""
+    album = release.get("title") or ""
+
+    key = "|".join(part.strip().lower() for part in (artist, title, album) if part)
+    return key or None
+
+
+def determine_sleep_seconds(
+    config: ListenerConfig,
+    result: dict[str, Any] | None,
+    current_track_key: str | None,
+    previous_track_key: str | None,
+) -> int:
+    if result is None:
+        return config.interval_seconds
+
+    if not result.get("success"):
+        return config.no_match_cooldown_seconds
+
+    if current_track_key and current_track_key == previous_track_key:
+        return config.same_track_cooldown_seconds
+
+    return config.match_cooldown_seconds
+
+
 def run_once(config: ListenerConfig) -> dict[str, Any]:
     config.tmp_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=config.tmp_dir, suffix=".wav", delete=False) as temp_file:
@@ -106,6 +166,22 @@ def run_once(config: ListenerConfig) -> dict[str, Any]:
 
     try:
         record_clip(config, clip_path)
+        rms_level = measure_rms(clip_path)
+        LOGGER.info("Average RMS level: %s", rms_level)
+        if rms_level < config.silence_rms_threshold:
+            LOGGER.info(
+                "Skipping upload because RMS %s is below silence threshold %s",
+                rms_level,
+                config.silence_rms_threshold,
+            )
+            return {
+                "success": False,
+                "method": "listener",
+                "error": "Silence threshold not reached",
+                "silence_skipped": True,
+                "rms_level": rms_level,
+            }
+
         result = upload_clip(config, clip_path)
         if result.get("success"):
             recording = result.get("recording") or {}
@@ -145,9 +221,16 @@ def main() -> None:
         return
 
     LOGGER.info("Starting Vinyl Buddy listener loop")
+    last_track_key: str | None = None
     while True:
+        result: dict[str, Any] | None = None
+        current_track_key: str | None = None
+        previous_track_key = last_track_key
         try:
-            run_once(config)
+            result = run_once(config)
+            current_track_key = extract_track_key(result)
+            if current_track_key:
+                last_track_key = current_track_key
         except requests.RequestException as error:
             LOGGER.error("Network error: %s", error)
         except subprocess.CalledProcessError as error:
@@ -155,7 +238,14 @@ def main() -> None:
         except Exception as error:  # pragma: no cover - final safety net
             LOGGER.exception("Unexpected listener error: %s", error)
 
-        time.sleep(config.interval_seconds)
+        sleep_seconds = determine_sleep_seconds(
+            config,
+            result,
+            current_track_key,
+            previous_track_key,
+        )
+        LOGGER.info("Sleeping for %ss before next capture", sleep_seconds)
+        time.sleep(sleep_seconds)
 
 
 if __name__ == "__main__":
