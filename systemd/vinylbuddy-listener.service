@@ -1,0 +1,16 @@
+[Unit]
+Description=Vinyl Buddy Listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=potseeslc
+WorkingDirectory=/home/potseeslc/vinylbuddy-listener
+EnvironmentFile=/home/potseeslc/vinylbuddy-listener/.env
+ExecStart=/home/potseeslc/vinylbuddy-listener/.venv/bin/python -m vinylbuddy_listener
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

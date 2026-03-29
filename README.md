@@ -1,0 +1,60 @@
+# Vinyl Buddy Listener
+
+`vinylbuddy-listener` is a headless Raspberry Pi listener for [Vinyl Buddy](https://github.com/potseeslc/vinylbuddy).
+
+It captures short clips from a local ALSA device, uploads them to a Vinyl Buddy server, and lets the server update now-playing data for Home Assistant.
+
+This repo is meant for bare-metal Linux installs on listener devices such as a Raspberry Pi 3. It is intentionally not Docker-first so local USB audio access stays simple.
+
+## What It Does
+
+- records a short WAV clip with `arecord`
+- uploads that clip to Vinyl Buddy
+- logs whether a match was found
+- waits, then repeats
+
+## Requirements
+
+- Linux device with ALSA capture support
+- Python 3.11+
+- `arecord`
+- network access to a Vinyl Buddy server
+
+## Quick Start
+
+1. Clone this repo on the Pi
+2. Create a virtualenv
+3. Copy `.env.example` to `.env`
+4. Update the ALSA device and server URL
+5. Run the listener once
+
+```bash
+git clone https://github.com/potseeslc/vinylbuddy-listener.git
+cd vinylbuddy-listener
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python -m vinylbuddy_listener --once
+```
+
+## Configuration
+
+The listener reads configuration from environment variables or a local `.env` file.
+
+Important settings:
+
+- `VINYLBUDDY_SERVER_URL`
+- `VINYLBUDDY_CAPTURE_DEVICE`
+- `VINYLBUDDY_CAPTURE_SECONDS`
+- `VINYLBUDDY_INTERVAL_SECONDS`
+- `VINYLBUDDY_ENDPOINT`
+
+## Systemd
+
+A sample unit file is included at [vinylbuddy-listener.service](/Users/colterwilson/Documents/vinylbuddy-listener/systemd/vinylbuddy-listener.service).
+
+## Related Repos
+
+- [Vinyl Buddy](https://github.com/potseeslc/vinylbuddy)
+- [Vinyl Buddy Home Assistant Integration](https://github.com/potseeslc/vinylbuddy-homeassistant)

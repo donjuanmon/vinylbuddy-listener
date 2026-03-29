@@ -1,0 +1,162 @@
+"""Headless listener for Vinyl Buddy."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import requests
+from dotenv import load_dotenv
+
+
+LOGGER = logging.getLogger("vinylbuddy_listener")
+
+
+@dataclass
+class ListenerConfig:
+    server_url: str
+    endpoint: str
+    capture_device: str
+    capture_seconds: int
+    interval_seconds: int
+    sample_rate: int
+    channels: int
+    audio_type: str
+    tmp_dir: Path
+    request_timeout: int
+
+    @property
+    def upload_url(self) -> str:
+        return f"{self.server_url.rstrip('/')}{self.endpoint}"
+
+
+def load_config() -> ListenerConfig:
+    load_dotenv()
+    return ListenerConfig(
+        server_url=os.environ.get("VINYLBUDDY_SERVER_URL", "http://crunchytaco.local:3000"),
+        endpoint=os.environ.get("VINYLBUDDY_ENDPOINT", "/api/identify-shazam"),
+        capture_device=os.environ.get("VINYLBUDDY_CAPTURE_DEVICE", "default"),
+        capture_seconds=int(os.environ.get("VINYLBUDDY_CAPTURE_SECONDS", "10")),
+        interval_seconds=int(os.environ.get("VINYLBUDDY_INTERVAL_SECONDS", "20")),
+        sample_rate=int(os.environ.get("VINYLBUDDY_SAMPLE_RATE", "44100")),
+        channels=int(os.environ.get("VINYLBUDDY_CHANNELS", "2")),
+        audio_type=os.environ.get("VINYLBUDDY_AUDIO_TYPE", "audio/wav"),
+        tmp_dir=Path(os.environ.get("VINYLBUDDY_TMP_DIR", "./tmp")),
+        request_timeout=int(os.environ.get("VINYLBUDDY_REQUEST_TIMEOUT", "60")),
+    )
+
+
+def configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
+def health_check(config: ListenerConfig) -> None:
+    health_url = f"{config.server_url.rstrip('/')}/api/health"
+    response = requests.get(health_url, timeout=10)
+    response.raise_for_status()
+    payload = response.json()
+    LOGGER.info("Server health: %s", payload)
+
+
+def record_clip(config: ListenerConfig, output_path: Path) -> None:
+    command = [
+        "arecord",
+        "-D",
+        config.capture_device,
+        "-f",
+        "S16_LE",
+        "-r",
+        str(config.sample_rate),
+        "-c",
+        str(config.channels),
+        "-d",
+        str(config.capture_seconds),
+        str(output_path),
+    ]
+    LOGGER.info("Recording %ss clip from %s", config.capture_seconds, config.capture_device)
+    subprocess.run(command, check=True)
+
+
+def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
+    with clip_path.open("rb") as audio_file:
+        response = requests.post(
+            config.upload_url,
+            files={"audio": (clip_path.name, audio_file, config.audio_type)},
+            timeout=config.request_timeout,
+        )
+
+    response.raise_for_status()
+    return response.json()
+
+
+def run_once(config: ListenerConfig) -> dict[str, Any]:
+    config.tmp_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=config.tmp_dir, suffix=".wav", delete=False) as temp_file:
+        clip_path = Path(temp_file.name)
+
+    try:
+        record_clip(config, clip_path)
+        result = upload_clip(config, clip_path)
+        if result.get("success"):
+            recording = result.get("recording") or {}
+            LOGGER.info(
+                "Matched track: %s - %s",
+                recording.get("artist") or "Unknown artist",
+                recording.get("title") or "Unknown title",
+            )
+        else:
+            LOGGER.info(
+                "No match: %s",
+                result.get("error") or result.get("message") or "Unknown failure",
+            )
+        return result
+    finally:
+        try:
+            clip_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Headless Vinyl Buddy listener")
+    parser.add_argument("--once", action="store_true", help="Capture and upload a single clip")
+    parser.add_argument("--health-check", action="store_true", help="Only verify server health")
+    args = parser.parse_args()
+
+    configure_logging()
+    config = load_config()
+
+    if args.health_check:
+        health_check(config)
+        return
+
+    if args.once:
+        run_once(config)
+        return
+
+    LOGGER.info("Starting Vinyl Buddy listener loop")
+    while True:
+        try:
+            run_once(config)
+        except requests.RequestException as error:
+            LOGGER.error("Network error: %s", error)
+        except subprocess.CalledProcessError as error:
+            LOGGER.error("Capture failed: %s", error)
+        except Exception as error:  # pragma: no cover - final safety net
+            LOGGER.exception("Unexpected listener error: %s", error)
+
+        time.sleep(config.interval_seconds)
+
+
+if __name__ == "__main__":
+    main()
