@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import audioop
 import logging
 import os
+import struct
 import subprocess
 import tempfile
 import time
@@ -114,12 +114,25 @@ def measure_rms(clip_path: Path) -> int:
         rms_values: list[int] = []
         chunk_size = 4096
         sample_width = wav_file.getsampwidth()
+        frame_width = wav_file.getnchannels() * sample_width
 
         while True:
             frames = wav_file.readframes(chunk_size)
             if not frames:
                 break
-            rms_values.append(audioop.rms(frames, sample_width))
+            sample_count = len(frames) // sample_width
+            if sample_count == 0:
+                continue
+
+            if sample_width != 2:
+                raise ValueError(f"Unsupported sample width for RMS calculation: {sample_width}")
+
+            if len(frames) % frame_width != 0:
+                continue
+
+            samples = struct.unpack(f"<{sample_count}h", frames)
+            square_sum = sum(sample * sample for sample in samples)
+            rms_values.append(int((square_sum / sample_count) ** 0.5))
 
     if not rms_values:
         return 0
