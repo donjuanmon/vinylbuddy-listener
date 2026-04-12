@@ -38,6 +38,7 @@ class ListenerConfig:
     match_cooldown_seconds: int
     no_match_cooldown_seconds: int
     same_track_cooldown_seconds: int
+    min_retry_seconds: int
 
     @property
     def upload_url(self) -> str:
@@ -51,17 +52,18 @@ def load_config() -> ListenerConfig:
         endpoint=os.environ.get("VINYLBUDDY_ENDPOINT", "/api/identify-shazam"),
         shared_token=os.environ.get("VINYLBUDDY_SHARED_TOKEN", ""),
         capture_device=os.environ.get("VINYLBUDDY_CAPTURE_DEVICE", "default"),
-        capture_seconds=int(os.environ.get("VINYLBUDDY_CAPTURE_SECONDS", "10")),
-        interval_seconds=int(os.environ.get("VINYLBUDDY_INTERVAL_SECONDS", "20")),
+        capture_seconds=int(os.environ.get("VINYLBUDDY_CAPTURE_SECONDS", "12")),
+        interval_seconds=int(os.environ.get("VINYLBUDDY_INTERVAL_SECONDS", "15")),
         sample_rate=int(os.environ.get("VINYLBUDDY_SAMPLE_RATE", "44100")),
         channels=int(os.environ.get("VINYLBUDDY_CHANNELS", "2")),
         audio_type=os.environ.get("VINYLBUDDY_AUDIO_TYPE", "audio/wav"),
         tmp_dir=Path(os.environ.get("VINYLBUDDY_TMP_DIR", "./tmp")),
         request_timeout=int(os.environ.get("VINYLBUDDY_REQUEST_TIMEOUT", "60")),
         silence_rms_threshold=int(os.environ.get("VINYLBUDDY_SILENCE_RMS_THRESHOLD", "150")),
-        match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_MATCH_COOLDOWN_SECONDS", "120")),
-        no_match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS", "45")),
-        same_track_cooldown_seconds=int(os.environ.get("VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS", "180")),
+        match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_MATCH_COOLDOWN_SECONDS", "45")),
+        no_match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS", "15")),
+        same_track_cooldown_seconds=int(os.environ.get("VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS", "45")),
+        min_retry_seconds=int(os.environ.get("VINYLBUDDY_MIN_RETRY_SECONDS", "15")),
     )
 
 
@@ -161,6 +163,33 @@ def extract_track_key(result: dict[str, Any]) -> str | None:
     return key or None
 
 
+def extract_duration_seconds(result: dict[str, Any] | None) -> int | None:
+    if not result or not result.get("success"):
+        return None
+
+    recording = result.get("recording") or {}
+    raw_duration = recording.get("duration")
+    if raw_duration is None:
+        return None
+
+    try:
+        duration = int(raw_duration)
+    except (TypeError, ValueError):
+        return None
+
+    if duration <= 0:
+        return None
+
+    if duration > 1000:
+        duration = duration // 1000
+
+    return duration
+
+
+def clamp_sleep_seconds(value: int, minimum: int, maximum: int) -> int:
+    return max(minimum, min(value, maximum))
+
+
 def determine_sleep_seconds(
     config: ListenerConfig,
     result: dict[str, Any] | None,
@@ -173,8 +202,26 @@ def determine_sleep_seconds(
     if not result.get("success"):
         return config.no_match_cooldown_seconds
 
+    duration_seconds = extract_duration_seconds(result)
+    adaptive_retry_seconds = None
+    if duration_seconds:
+        adaptive_retry_seconds = clamp_sleep_seconds(
+            max(duration_seconds // 3, config.min_retry_seconds),
+            config.min_retry_seconds,
+            config.match_cooldown_seconds,
+        )
+
     if current_track_key and current_track_key == previous_track_key:
+        if adaptive_retry_seconds is not None:
+            return clamp_sleep_seconds(
+                adaptive_retry_seconds,
+                config.min_retry_seconds,
+                config.same_track_cooldown_seconds,
+            )
         return config.same_track_cooldown_seconds
+
+    if adaptive_retry_seconds is not None:
+        return adaptive_retry_seconds
 
     return config.match_cooldown_seconds
 

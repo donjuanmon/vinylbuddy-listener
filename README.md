@@ -55,6 +55,15 @@ Important settings:
 - `VINYLBUDDY_MATCH_COOLDOWN_SECONDS`
 - `VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS`
 - `VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS`
+- `VINYLBUDDY_MIN_RETRY_SECONDS`
+
+The listener is intentionally more aggressive than a typical “one match then wait two minutes” poller. By default it:
+
+- records a slightly longer clip (`12s`)
+- retries more quickly after a miss (`15s`)
+- shortens successful cooldowns using detected track duration when available
+
+That makes it more likely to catch the handoff between adjacent songs on a vinyl side.
 
 If the Vinyl Buddy server is configured with `VINYLBUDDY_SHARED_TOKEN`, set the same value in the listener `.env` so uploads include the required header automatically.
 
