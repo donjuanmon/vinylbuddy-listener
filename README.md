@@ -56,12 +56,15 @@ Important settings:
 - `VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS`
 - `VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS`
 - `VINYLBUDDY_MIN_RETRY_SECONDS`
+- `VINYLBUDDY_UPLOAD_TRIM_LEAD_SECONDS`
+- `VINYLBUDDY_UPLOAD_TRIM_TAIL_SECONDS`
 
 The listener is intentionally more aggressive than a typical “one match then wait two minutes” poller. By default it:
 
-- records a slightly longer clip (`12s`)
+- records a slightly longer clip (`14s`)
 - retries more quickly after a miss (`15s`)
 - shortens successful cooldowns using detected track duration when available
+- trims the first and last two seconds off the upload so Shazam hears the middle of the song more often
 
 That makes it more likely to catch the handoff between adjacent songs on a vinyl side.
 

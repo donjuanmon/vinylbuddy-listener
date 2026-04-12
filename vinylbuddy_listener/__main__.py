@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import wave
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ class ListenerConfig:
     no_match_cooldown_seconds: int
     same_track_cooldown_seconds: int
     min_retry_seconds: int
+    upload_trim_lead_seconds: int
+    upload_trim_tail_seconds: int
 
     @property
     def upload_url(self) -> str:
@@ -52,7 +55,7 @@ def load_config() -> ListenerConfig:
         endpoint=os.environ.get("VINYLBUDDY_ENDPOINT", "/api/identify-shazam"),
         shared_token=os.environ.get("VINYLBUDDY_SHARED_TOKEN", ""),
         capture_device=os.environ.get("VINYLBUDDY_CAPTURE_DEVICE", "default"),
-        capture_seconds=int(os.environ.get("VINYLBUDDY_CAPTURE_SECONDS", "12")),
+        capture_seconds=int(os.environ.get("VINYLBUDDY_CAPTURE_SECONDS", "14")),
         interval_seconds=int(os.environ.get("VINYLBUDDY_INTERVAL_SECONDS", "15")),
         sample_rate=int(os.environ.get("VINYLBUDDY_SAMPLE_RATE", "44100")),
         channels=int(os.environ.get("VINYLBUDDY_CHANNELS", "2")),
@@ -64,6 +67,8 @@ def load_config() -> ListenerConfig:
         no_match_cooldown_seconds=int(os.environ.get("VINYLBUDDY_NO_MATCH_COOLDOWN_SECONDS", "15")),
         same_track_cooldown_seconds=int(os.environ.get("VINYLBUDDY_SAME_TRACK_COOLDOWN_SECONDS", "45")),
         min_retry_seconds=int(os.environ.get("VINYLBUDDY_MIN_RETRY_SECONDS", "15")),
+        upload_trim_lead_seconds=int(os.environ.get("VINYLBUDDY_UPLOAD_TRIM_LEAD_SECONDS", "2")),
+        upload_trim_tail_seconds=int(os.environ.get("VINYLBUDDY_UPLOAD_TRIM_TAIL_SECONDS", "2")),
     )
 
 
@@ -116,6 +121,40 @@ def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
 
     response.raise_for_status()
     return response.json()
+
+
+def prepare_upload_clip(config: ListenerConfig, source_path: Path) -> Path:
+    """Trim the edges off the capture so uploads focus on the middle of the song."""
+    trimmed_path = source_path.with_name(f"{source_path.stem}-upload{source_path.suffix}")
+
+    lead_seconds = max(0, config.upload_trim_lead_seconds)
+    tail_seconds = max(0, config.upload_trim_tail_seconds)
+
+    if lead_seconds == 0 and tail_seconds == 0:
+        shutil.copyfile(source_path, trimmed_path)
+        return trimmed_path
+
+    with wave.open(str(source_path), "rb") as source_wav:
+        params = source_wav.getparams()
+        frame_rate = source_wav.getframerate()
+        total_frames = source_wav.getnframes()
+
+        start_frame = min(total_frames, int(lead_seconds * frame_rate))
+        end_frame = max(start_frame, total_frames - int(tail_seconds * frame_rate))
+        frame_count = max(0, end_frame - start_frame)
+
+        if frame_count <= 0:
+            shutil.copyfile(source_path, trimmed_path)
+            return trimmed_path
+
+        source_wav.setpos(start_frame)
+        trimmed_frames = source_wav.readframes(frame_count)
+
+    with wave.open(str(trimmed_path), "wb") as trimmed_wav:
+        trimmed_wav.setparams(params)
+        trimmed_wav.writeframes(trimmed_frames)
+
+    return trimmed_path
 
 
 def measure_rms(clip_path: Path) -> int:
@@ -230,6 +269,7 @@ def run_once(config: ListenerConfig) -> dict[str, Any]:
     config.tmp_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=config.tmp_dir, suffix=".wav", delete=False) as temp_file:
         clip_path = Path(temp_file.name)
+    upload_path = clip_path
 
     try:
         record_clip(config, clip_path)
@@ -249,7 +289,14 @@ def run_once(config: ListenerConfig) -> dict[str, Any]:
                 "rms_level": rms_level,
             }
 
-        result = upload_clip(config, clip_path)
+        upload_path = prepare_upload_clip(config, clip_path)
+        LOGGER.info(
+            "Uploading prepared clip %s (lead trim %ss, tail trim %ss)",
+            upload_path.name,
+            config.upload_trim_lead_seconds,
+            config.upload_trim_tail_seconds,
+        )
+        result = upload_clip(config, upload_path)
         if result.get("success"):
             recording = result.get("recording") or {}
             LOGGER.info(
@@ -268,6 +315,11 @@ def run_once(config: ListenerConfig) -> dict[str, Any]:
             clip_path.unlink()
         except FileNotFoundError:
             pass
+        if upload_path != clip_path:
+            try:
+                upload_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def main() -> None:
