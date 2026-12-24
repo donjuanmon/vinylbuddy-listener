@@ -58,6 +58,7 @@ Important settings:
 - `VINYLBUDDY_MIN_RETRY_SECONDS`
 - `VINYLBUDDY_UPLOAD_TRIM_LEAD_SECONDS`
 - `VINYLBUDDY_UPLOAD_TRIM_TAIL_SECONDS`
+- `VINYLBUDDY_QUIET_CLIPS_TO_CLEAR`: tell the server the record has stopped after this many quiet clips in a row (default 4, about two minutes; 0 turns it off)
 
 The listener is intentionally more aggressive than a typical “one match then wait two minutes” poller. By default it:
 

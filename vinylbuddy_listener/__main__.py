@@ -42,6 +42,11 @@ class ListenerConfig:
     min_retry_seconds: int
     upload_trim_lead_seconds: int
     upload_trim_tail_seconds: int
+    quiet_clips_to_clear: int = 4
+
+    @property
+    def clear_url(self) -> str:
+        return f"{self.server_url.rstrip('/')}/api/clear_now_playing"
 
     @property
     def upload_url(self) -> str:
@@ -69,6 +74,7 @@ def load_config() -> ListenerConfig:
         min_retry_seconds=int(os.environ.get("VINYLBUDDY_MIN_RETRY_SECONDS", "15")),
         upload_trim_lead_seconds=int(os.environ.get("VINYLBUDDY_UPLOAD_TRIM_LEAD_SECONDS", "2")),
         upload_trim_tail_seconds=int(os.environ.get("VINYLBUDDY_UPLOAD_TRIM_TAIL_SECONDS", "2")),
+        quiet_clips_to_clear=int(os.environ.get("VINYLBUDDY_QUIET_CLIPS_TO_CLEAR", "4")),
     )
 
 
@@ -106,16 +112,45 @@ def record_clip(config: ListenerConfig, output_path: Path) -> None:
     subprocess.run(command, check=True)
 
 
-def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
-    headers = {}
-    if config.shared_token:
-        headers["x-vinylbuddy-token"] = config.shared_token
+def auth_headers(config: ListenerConfig) -> dict[str, str]:
+    return {"x-vinylbuddy-token": config.shared_token} if config.shared_token else {}
 
+
+def clear_now_playing(config: ListenerConfig) -> None:
+    response = requests.post(config.clear_url, headers=auth_headers(config), timeout=10)
+    response.raise_for_status()
+
+
+class SilenceWatcher:
+    """Tells the server that the record has stopped, instead of leaving it to time out."""
+
+    def __init__(self, config: ListenerConfig) -> None:
+        self.config = config
+        self.quiet_clips = 0
+        # Only clear what this listener matched, in case another client matched something.
+        self.matched = False
+
+    def update(self, result: dict[str, Any] | None) -> None:
+        if result is None:
+            return  # nothing was heard or sent, so this says nothing about the record
+        if not result.get("silence_skipped"):
+            self.quiet_clips = 0
+            self.matched = self.matched or bool(result.get("success"))
+            return
+        self.quiet_clips += 1
+        needed = self.config.quiet_clips_to_clear
+        if needed > 0 and self.matched and self.quiet_clips >= needed:
+            clear_now_playing(self.config)  # if this fails, the next quiet clip tries again
+            self.matched = False
+            LOGGER.info("Cleared now playing after %s quiet clips", self.quiet_clips)
+
+
+def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
     with clip_path.open("rb") as audio_file:
         response = requests.post(
             config.upload_url,
             files={"audio": (clip_path.name, audio_file, config.audio_type)},
-            headers=headers,
+            headers=auth_headers(config),
             timeout=config.request_timeout,
         )
 
@@ -341,6 +376,7 @@ def main() -> None:
 
     LOGGER.info("Starting Vinyl Buddy listener loop")
     last_track_key: str | None = None
+    silence = SilenceWatcher(config)
     while True:
         result: dict[str, Any] | None = None
         current_track_key: str | None = None
@@ -350,6 +386,7 @@ def main() -> None:
             current_track_key = extract_track_key(result)
             if current_track_key:
                 last_track_key = current_track_key
+            silence.update(result)
         except requests.RequestException as error:
             LOGGER.error("Network error: %s", error)
         except subprocess.CalledProcessError as error:
