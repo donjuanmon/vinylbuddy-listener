@@ -49,6 +49,10 @@ class ListenerConfig:
         return f"{self.server_url.rstrip('/')}/api/clear_now_playing"
 
     @property
+    def report_url(self) -> str:
+        return f"{self.server_url.rstrip('/')}/api/listener_report"
+
+    @property
     def upload_url(self) -> str:
         return f"{self.server_url.rstrip('/')}{self.endpoint}"
 
@@ -121,6 +125,20 @@ def clear_now_playing(config: ListenerConfig) -> None:
     response.raise_for_status()
 
 
+def report(config: ListenerConfig, outcome: str, **details: Any) -> None:
+    """Tells the server about a clip that isn't uploaded. Only for the page, so it may fail."""
+    try:
+        response = requests.post(
+            config.report_url,
+            json={"outcome": outcome, "threshold": config.silence_rms_threshold, **details},
+            headers=auth_headers(config),
+            timeout=10,
+        )
+        response.raise_for_status()
+    except requests.RequestException as error:
+        LOGGER.warning("Could not report to the server: %s", error)
+
+
 class SilenceWatcher:
     """Tells the server that the record has stopped, instead of leaving it to time out."""
 
@@ -145,12 +163,16 @@ class SilenceWatcher:
             LOGGER.info("Cleared now playing after %s quiet clips", self.quiet_clips)
 
 
-def upload_clip(config: ListenerConfig, clip_path: Path) -> dict[str, Any]:
+def upload_clip(config: ListenerConfig, clip_path: Path, rms_level: int) -> dict[str, Any]:
     with clip_path.open("rb") as audio_file:
         response = requests.post(
             config.upload_url,
             files={"audio": (clip_path.name, audio_file, config.audio_type)},
-            headers=auth_headers(config),
+            headers={
+                **auth_headers(config),
+                "x-vinylbuddy-level": str(rms_level),
+                "x-vinylbuddy-threshold": str(config.silence_rms_threshold),
+            },
             timeout=config.request_timeout,
         )
 
@@ -316,6 +338,7 @@ def run_once(config: ListenerConfig) -> dict[str, Any]:
                 rms_level,
                 config.silence_rms_threshold,
             )
+            report(config, "quiet", level=rms_level)
             return {
                 "success": False,
                 "method": "listener",
@@ -331,7 +354,7 @@ def run_once(config: ListenerConfig) -> dict[str, Any]:
             config.upload_trim_lead_seconds,
             config.upload_trim_tail_seconds,
         )
-        result = upload_clip(config, upload_path)
+        result = upload_clip(config, upload_path, rms_level)
         if result.get("success"):
             recording = result.get("recording") or {}
             LOGGER.info(
@@ -391,6 +414,7 @@ def main() -> None:
             LOGGER.error("Network error: %s", error)
         except subprocess.CalledProcessError as error:
             LOGGER.error("Capture failed: %s", error)
+            report(config, "capture_error", error=f"arecord ended with status {error.returncode}")
         except Exception as error:  # pragma: no cover - final safety net
             LOGGER.exception("Unexpected listener error: %s", error)
 
